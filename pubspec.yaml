@@ -44,6 +44,7 @@ dependencies:
   ffmpeg_kit_flutter_new: ^4.6.8
   shared_preferences: ^2.5.5
   wakelock_plus: ^1.6.1
+  flutter_inappwebview: ^6.1.5
 
 dependency_overrides:
   path_provider_foundation: 2.4.0

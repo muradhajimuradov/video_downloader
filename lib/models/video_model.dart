@@ -8,6 +8,12 @@ enum DownloadOptionType {
   audioMp3,         // Converted to MP3 320 kbps via FFmpeg
 }
 
+/// Откуда взято видео. По умолчанию — YouTube.
+enum VideoSource {
+  youtube,
+  vk,
+}
+
 class AudioTrackModel {
   final String id;
   final String displayName;
@@ -47,6 +53,9 @@ class DownloadOption {
   final VideoStreamInfo? videoStreamInfo;
   final AudioStreamInfo? audioStreamInfo;
   final MuxedStreamInfo? muxedStreamInfo;
+  // Для источников с прямыми ссылками (VK): URL файла или HLS-плейлиста
+  final String? directUrl;
+  final bool isHls;
 
   DownloadOption({
     required this.id,
@@ -59,6 +68,8 @@ class DownloadOption {
     this.videoStreamInfo,
     this.audioStreamInfo,
     this.muxedStreamInfo,
+    this.directUrl,
+    this.isHls = false,
   });
 
   DownloadOption copyWith({
@@ -75,6 +86,8 @@ class DownloadOption {
       videoStreamInfo: videoStreamInfo,
       audioStreamInfo: audioStreamInfo ?? this.audioStreamInfo,
       muxedStreamInfo: muxedStreamInfo,
+      directUrl: directUrl,
+      isHls: isHls,
     );
   }
 
@@ -83,7 +96,8 @@ class DownloadOption {
 
   bool get requiresFFmpeg =>
       type == DownloadOptionType.mergedVideoAudio ||
-      type == DownloadOptionType.audioMp3;
+      type == DownloadOptionType.audioMp3 ||
+      isHls;
 }
 
 class VideoDetailsModel {
@@ -96,6 +110,7 @@ class VideoDetailsModel {
   final List<DownloadOption> options;
   final List<AudioTrackModel> audioTracks;
   final AudioTrackModel? selectedAudioTrack;
+  final VideoSource source;
 
   VideoDetailsModel({
     required this.id,
@@ -107,6 +122,7 @@ class VideoDetailsModel {
     required this.options,
     this.audioTracks = const [],
     this.selectedAudioTrack,
+    this.source = VideoSource.youtube,
   });
 
   VideoDetailsModel copyWith({
@@ -124,6 +140,7 @@ class VideoDetailsModel {
       options: options ?? this.options,
       audioTracks: audioTracks ?? this.audioTracks,
       selectedAudioTrack: selectedAudioTrack ?? this.selectedAudioTrack,
+      source: source,
     );
   }
 

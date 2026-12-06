@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'models/video_model.dart';
 import 'services/youtube_service.dart';
 import 'services/download_service.dart';
+import 'services/vk_service.dart';
+import 'services/vk_download_service.dart';
 import 'services/storage_service.dart';
 import 'services/history_service.dart';
 import 'theme/app_theme.dart';
@@ -49,6 +51,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final TextEditingController _urlController = TextEditingController();
   final YouTubeService _ytService = YouTubeService();
   final DownloadService _downloadService = DownloadService();
+  final VkService _vkService = VkService();
+  final VkDownloadService _vkDownloadService = VkDownloadService();
 
   bool _isAnalyzing = false;
   bool _isDownloading = false;
@@ -94,7 +98,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _handleSharedContent(String text) {
-    final extractedUrl = YouTubeService.extractYouTubeUrl(text);
+    final extractedUrl = YouTubeService.extractYouTubeUrl(text) ??
+        VkService.extractVkUrl(text);
     if (extractedUrl != null && extractedUrl.isNotEmpty) {
       _urlController.text = extractedUrl;
       _analyzeUrl(extractedUrl);
@@ -107,6 +112,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _urlController.dispose();
     _ytService.dispose();
     _downloadService.dispose();
+    _vkService.dispose();
+    _vkDownloadService.dispose();
     super.dispose();
   }
 
@@ -145,7 +152,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final text = clipboardData?.text?.trim() ?? '';
       if (text.isNotEmpty &&
           text != _lastCheckedClipboard &&
-          YouTubeService.isYouTubeUrl(text) &&
+          (YouTubeService.isYouTubeUrl(text) || VkService.isVkUrl(text)) &&
           _urlController.text.trim().isEmpty) {
         _lastCheckedClipboard = text;
         if (mounted) {
@@ -160,12 +167,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final url = (directUrl ?? _urlController.text).trim();
     if (url.isEmpty) return;
 
-    if (!YouTubeService.isYouTubeUrl(url)) {
+    final isYouTube = YouTubeService.isYouTubeUrl(url);
+    final isVk = !isYouTube && VkService.isVkUrl(url);
+
+    if (!isYouTube && !isVk) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Пожалуйста, введите корректную ссылку на видео YouTube.'),
+          content: Text('Пожалуйста, введите корректную ссылку на видео YouTube или VK.'),
         ),
       );
+      return;
+    }
+
+    if (isVk) {
+      await _analyzeVkUrl(url);
       return;
     }
 
@@ -212,6 +227,48 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _analyzeVkUrl(String url) async {
+    setState(() {
+      _isAnalyzing = true;
+      _downloadProgress = null;
+    });
+    FocusScope.of(context).unfocus();
+
+    try {
+      final details = await _vkService.fetchVideoDetails(url);
+
+      // По умолчанию: 1080p, затем 720p, затем лучшее из ≤1080p, иначе первое
+      final videos =
+          details.options.where((o) => !o.isAudioOnly).toList();
+      DownloadOption? defaultOption;
+      for (final h in const [1080, 720]) {
+        defaultOption ??= videos.where((o) => o.height == h).firstOrNull;
+      }
+      defaultOption ??= videos
+          .where((o) => o.height != null && o.height! <= 1080)
+          .firstOrNull;
+      defaultOption ??= details.options.firstOrNull;
+
+      setState(() {
+        _videoDetails = details;
+        _selectedOption = defaultOption;
+        _isAnalyzing = false;
+      });
+    } catch (e) {
+      setState(() {
+        _isAnalyzing = false;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Ошибка анализа видео VK: ${e.toString()}'),
+            backgroundColor: const Color(0xFFEF4444),
+          ),
+        );
+      }
+    }
+  }
+
   void _onAudioTrackChanged(AudioTrackModel? newTrack) {
     if (_videoDetails == null || newTrack == null) return;
     final updatedOptions =
@@ -247,18 +304,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     });
 
+    void onProgress(DownloadProgressData progress) {
+      if (mounted) {
+        setState(() {
+          _downloadProgress = progress;
+        });
+      }
+    }
+
     try {
-      await _downloadService.startDownload(
-        video: _videoDetails!,
-        option: _selectedOption!,
-        onProgress: (progress) {
-          if (mounted) {
-            setState(() {
-              _downloadProgress = progress;
-            });
-          }
-        },
-      );
+      if (_videoDetails!.source == VideoSource.vk) {
+        await _vkDownloadService.startDownload(
+          video: _videoDetails!,
+          option: _selectedOption!,
+          onProgress: onProgress,
+        );
+      } else {
+        await _downloadService.startDownload(
+          video: _videoDetails!,
+          option: _selectedOption!,
+          onProgress: onProgress,
+        );
+      }
 
       _refreshHistoryCount();
 
@@ -282,7 +349,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _cancelDownload() {
-    _downloadService.cancel();
+    if (_videoDetails?.source == VideoSource.vk) {
+      _vkDownloadService.cancel();
+    } else {
+      _downloadService.cancel();
+    }
     setState(() {
       _isDownloading = false;
     });
