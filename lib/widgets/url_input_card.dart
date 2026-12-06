@@ -1,10 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../services/youtube_service.dart';
-import '../services/vk_service.dart';
+import '../services/link_detector.dart';
 import '../theme/app_theme.dart';
-
-const Color _vkBlue = Color(0xFF0077FF);
 
 class UrlInputCard extends StatelessWidget {
   final TextEditingController controller;
@@ -28,7 +25,7 @@ class UrlInputCard extends StatelessWidget {
     if (text.isNotEmpty) {
       controller.text = text;
       onUrlPasted(text);
-      if (YouTubeService.isYouTubeUrl(text) || VkService.isVkUrl(text)) {
+      if (LinkDetector.detect(text) != null) {
         onAnalyze();
       }
     }
@@ -39,20 +36,17 @@ class UrlInputCard extends StatelessWidget {
     final text = controller.text.trim();
     if (text.isEmpty) return const SizedBox.shrink();
 
+    final source = LinkDetector.detect(text);
     final IconData icon;
     final String label;
     final Color color;
-    if (YouTubeService.isYouTubeUrl(text)) {
-      icon = Icons.smart_display_rounded;
-      label = 'Распознано: видео YouTube';
-      color = AppColors.primary;
-    } else if (VkService.isVkUrl(text)) {
-      icon = Icons.ondemand_video_rounded;
-      label = 'Распознано: видео VK';
-      color = _vkBlue;
+    if (source != null) {
+      icon = LinkDetector.icon(source);
+      label = 'Распознано: видео ${LinkDetector.label(source)}';
+      color = LinkDetector.color(source);
     } else {
       icon = Icons.help_outline_rounded;
-      label = 'Ссылка не распознана (поддерживаются YouTube и VK)';
+      label = 'Ссылка не распознана (YouTube, VK, TikTok, Instagram, Facebook)';
       color = AppColors.textTertiary;
     }
 
@@ -132,7 +126,7 @@ class UrlInputCard extends StatelessWidget {
                 color: AppColors.textPrimary,
               ),
               decoration: InputDecoration(
-                hintText: 'Ссылка на видео YouTube или VK',
+                hintText: 'Ссылка: YouTube, VK, TikTok, Instagram, Facebook',
                 hintStyle: const TextStyle(
                   color: AppColors.textTertiary,
                   fontSize: 13,

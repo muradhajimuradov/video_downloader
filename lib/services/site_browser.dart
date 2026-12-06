@@ -5,31 +5,39 @@ import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 /// Ответ запроса, выполненного изнутри WebView.
-class VkBrowserResponse {
+class BrowserResponse {
   final int status;
   final String url;
   final String text;
-  VkBrowserResponse(this.status, this.url, this.text);
+  BrowserResponse(this.status, this.url, this.text);
 }
 
 /// Скрытый (headless) WebView — настоящий браузерный движок Android.
 ///
-/// Нужен, когда VK отвечает антибот-проверкой (HTTP 429 → /challenge.html):
-/// страница проверки выполняет JavaScript и ставит cookie, после чего VK
-/// пускает дальше. Обычный браузер проходит её автоматически, наш HTTP-клиент —
-/// нет, поэтому открываем страницу здесь, как это сделал бы пользователь.
-class VkBrowser {
+/// Нужен для сайтов, которые не отдают данные простым HTTP-запросам:
+/// антибот-проверки VK/TikTok, JS-страницы Instagram/Facebook. Страница
+/// открывается так же, как её открыл бы пользователь в браузере.
+class SiteBrowser {
   HeadlessInAppWebView? _view;
   InAppWebViewController? _controller;
+
+  /// User-Agent, с которым реально работает WebView (нужен для повторных
+  /// HTTP-запросов и скачивания с теми же cookie).
   String? userAgent;
 
-  /// Открывает страницу и ждёт, пока она загрузится уже после проверки.
-  Future<void> open(String url,
-      {Duration timeout = const Duration(seconds: 30)}) async {
+  /// Открывает страницу и ждёт её загрузки (страницы проверки пропускаются).
+  /// [userAgentOverride] — например, десктопный Chrome, чтобы сайт отдал
+  /// полную версию страницы, а не мобильную.
+  Future<void> open(
+    String url, {
+    String? userAgentOverride,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
     final ready = Completer<void>();
 
     try {
-      userAgent = await InAppWebViewController.getDefaultUserAgent();
+      userAgent = userAgentOverride ??
+          await InAppWebViewController.getDefaultUserAgent();
     } on MissingPluginException {
       throw StateError(
           'Нативная часть WebView не загружена. Полностью остановите приложение '
@@ -39,14 +47,17 @@ class VkBrowser {
       userAgent = null; // не критично
     }
 
+    final settings = InAppWebViewSettings(
+      javaScriptEnabled: true,
+      mediaPlaybackRequiresUserGesture: true,
+      blockNetworkImage: true, // картинки не нужны — быстрее
+      cacheEnabled: true,
+    );
+    if (userAgentOverride != null) settings.userAgent = userAgentOverride;
+
     _view = HeadlessInAppWebView(
       initialUrlRequest: URLRequest(url: WebUri(url)),
-      initialSettings: InAppWebViewSettings(
-        javaScriptEnabled: true,
-        mediaPlaybackRequiresUserGesture: true,
-        blockNetworkImage: true, // картинки не нужны — быстрее
-        cacheEnabled: true,
-      ),
+      initialSettings: settings,
       onWebViewCreated: (c) => _controller = c,
       onLoadStop: (c, loadedUrl) {
         final path = loadedUrl?.path ?? '';
@@ -61,24 +72,41 @@ class VkBrowser {
       await ready.future.timeout(timeout);
     } on TimeoutException {
       throw TimeoutException(
-          'VK не завершил антибот-проверку за ${timeout.inSeconds} с');
+          'Страница не загрузилась за ${timeout.inSeconds} с');
     }
+  }
+
+  /// Ждёт, пока JS-выражение [condition] станет истинным (страница может
+  /// догружать данные или перезагружаться после проверки).
+  Future<bool> waitFor(String condition,
+      {Duration timeout = const Duration(seconds: 15)}) async {
+    final sw = Stopwatch()..start();
+    while (sw.elapsed < timeout) {
+      try {
+        final r = await _controller?.callAsyncJavaScript(
+            functionBody: 'return !!($condition);');
+        if (r?.value == true) return true;
+      } catch (_) {
+        // Страница в процессе навигации — пробуем ещё раз
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+    return false;
+  }
+
+  /// Выполняет JS (тело функции с `return`) и возвращает строку или null.
+  Future<String?> evalString(String functionBody) async {
+    final r = await _controller?.callAsyncJavaScript(functionBody: functionBody);
+    final v = r?.value;
+    return v is String ? v : null;
   }
 
   /// HTML текущей страницы.
   Future<String> html() async => await _controller?.getHtml() ?? '';
 
-  /// Глобальная переменная `playerParams` страницы встраиваемого плеера (если есть).
-  Future<Map<String, dynamic>?> playerParams() async {
-    final r = await _controller?.callAsyncJavaScript(
-      functionBody: "return (typeof playerParams !== 'undefined' && playerParams)"
-          " ? JSON.stringify(playerParams) : null;",
-    );
-    final v = r?.value;
-    if (v is! String || v.isEmpty) return null;
-    final decoded = jsonDecode(v);
-    return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
-  }
+  /// Адрес, на котором оказалась страница после всех редиректов.
+  Future<String> currentUrl() async =>
+      (await _controller?.getUrl())?.toString() ?? '';
 
   /// Cookie, которые браузер получил для домена (в т.ч. после проверки).
   Future<Map<String, String>> cookies(String url) async {
@@ -90,7 +118,7 @@ class VkBrowser {
   }
 
   /// Выполняет fetch() изнутри страницы (те же cookie и origin, что у браузера).
-  Future<VkBrowserResponse> fetch(
+  Future<BrowserResponse> fetch(
     String url, {
     String method = 'GET',
     Map<String, String> headers = const {},
@@ -121,7 +149,7 @@ class VkBrowser {
     if (result == null) throw StateError('WebView не вернул результат');
     if (result.error != null) throw StateError('WebView: ${result.error}');
     final decoded = jsonDecode(result.value as String) as Map<String, dynamic>;
-    return VkBrowserResponse(
+    return BrowserResponse(
       (decoded['status'] as num).toInt(),
       decoded['url'] as String? ?? url,
       decoded['text'] as String? ?? '',

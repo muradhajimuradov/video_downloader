@@ -143,7 +143,10 @@ class DownloadProgressCard extends StatelessWidget {
                 ),
               ),
             ],
-            if (progress.isDone && progress.savedFilePath != null) ...[
+            if (progress.isDone && (progress.partPaths?.length ?? 0) > 1) ...[
+              const SizedBox(height: 12),
+              _PartsSection(parts: progress.partPaths!),
+            ] else if (progress.isDone && progress.savedFilePath != null) ...[
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -176,6 +179,63 @@ class DownloadProgressCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Готовые части видео: поделиться всеми сразу или по одной.
+class _PartsSection extends StatelessWidget {
+  final List<String> parts;
+  const _PartsSection({required this.parts});
+
+  Future<void> _share(List<String> paths) async {
+    await SharePlus.instance.share(
+      ShareParams(files: paths.map((p) => XFile(p, mimeType: 'video/mp4')).toList()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ElevatedButton.icon(
+          onPressed: () => _share(parts),
+          icon: const Icon(Icons.share_rounded, size: 18),
+          label: Text('Поделиться всеми частями (${parts.length})'),
+          style: ElevatedButton.styleFrom(backgroundColor: AppColors.accentGreen),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'В WhatsApp выберите «Мой статус». Если частей много, '
+          'отправляйте по несколько за раз.',
+          style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (var i = 0; i < parts.length; i++)
+              ActionChip(
+                avatar: const Icon(Icons.play_circle_outline_rounded, size: 16),
+                label: Text('Часть ${i + 1}'),
+                onPressed: () => OpenFilex.open(parts[i]),
+                backgroundColor: AppColors.surface,
+                side: const BorderSide(color: AppColors.cardBorder),
+                labelStyle: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Нажмите на часть, чтобы посмотреть. Части также в истории загрузок.',
+          style: TextStyle(fontSize: 11, color: AppColors.textTertiary),
+        ),
+      ],
     );
   }
 }

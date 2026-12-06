@@ -56,7 +56,7 @@ class HeaderWidget extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'YouTube Downloader',
+                        'Video Downloader',
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,

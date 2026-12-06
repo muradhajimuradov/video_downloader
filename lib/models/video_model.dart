@@ -12,6 +12,9 @@ enum DownloadOptionType {
 enum VideoSource {
   youtube,
   vk,
+  tiktok,
+  instagram,
+  facebook,
 }
 
 class AudioTrackModel {
@@ -56,6 +59,10 @@ class DownloadOption {
   // Для источников с прямыми ссылками (VK): URL файла или HLS-плейлиста
   final String? directUrl;
   final bool isHls;
+  // Отдельная аудиодорожка (DASH: видео и звук раздельно → слияние FFmpeg)
+  final String? directAudioUrl;
+  // Заголовки для скачивания (User-Agent, Referer, Cookie)
+  final Map<String, String>? httpHeaders;
 
   DownloadOption({
     required this.id,
@@ -70,6 +77,8 @@ class DownloadOption {
     this.muxedStreamInfo,
     this.directUrl,
     this.isHls = false,
+    this.directAudioUrl,
+    this.httpHeaders,
   });
 
   DownloadOption copyWith({
@@ -88,6 +97,8 @@ class DownloadOption {
       muxedStreamInfo: muxedStreamInfo,
       directUrl: directUrl,
       isHls: isHls,
+      directAudioUrl: directAudioUrl,
+      httpHeaders: httpHeaders,
     );
   }
 
@@ -158,6 +169,8 @@ class DownloadProgressData {
   final bool isError;
   final String? errorMessage;
   final String? savedFilePath;
+  // Если видео нарезано на части (для статуса WhatsApp) — пути к частям
+  final List<String>? partPaths;
 
   DownloadProgressData({
     this.percent = 0.0,
@@ -170,6 +183,7 @@ class DownloadProgressData {
     this.isError = false,
     this.errorMessage,
     this.savedFilePath,
+    this.partPaths,
   });
 
   DownloadProgressData copyWith({
@@ -183,6 +197,7 @@ class DownloadProgressData {
     bool? isError,
     String? errorMessage,
     String? savedFilePath,
+    List<String>? partPaths,
   }) {
     return DownloadProgressData(
       percent: percent ?? this.percent,
@@ -195,6 +210,7 @@ class DownloadProgressData {
       isError: isError ?? this.isError,
       errorMessage: errorMessage ?? this.errorMessage,
       savedFilePath: savedFilePath ?? this.savedFilePath,
+      partPaths: partPaths ?? this.partPaths,
     );
   }
 }

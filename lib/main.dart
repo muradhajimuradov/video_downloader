@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,7 +7,12 @@ import 'models/video_model.dart';
 import 'services/youtube_service.dart';
 import 'services/download_service.dart';
 import 'services/vk_service.dart';
-import 'services/vk_download_service.dart';
+import 'services/direct_download_service.dart';
+import 'services/link_detector.dart';
+import 'services/video_splitter.dart';
+import 'services/social/tiktok_service.dart';
+import 'services/social/instagram_service.dart';
+import 'services/social/facebook_service.dart';
 import 'services/storage_service.dart';
 import 'services/history_service.dart';
 import 'theme/app_theme.dart';
@@ -29,7 +35,7 @@ class YouTubeDownloaderApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'YouTube Downloader',
+      title: 'Video Downloader',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
       home: const HomeScreen(),
@@ -52,7 +58,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final YouTubeService _ytService = YouTubeService();
   final DownloadService _downloadService = DownloadService();
   final VkService _vkService = VkService();
-  final VkDownloadService _vkDownloadService = VkDownloadService();
+  final TikTokService _tiktokService = TikTokService();
+  final InstagramService _instagramService = InstagramService();
+  final FacebookService _facebookService = FacebookService();
+  // Загрузчик по прямым ссылкам — для всех сайтов, кроме YouTube
+  final DirectDownloadService _directDownloadService = DirectDownloadService();
+  final VideoSplitter _splitter = VideoSplitter();
+  // Галочка «нарезать на части по 30 сек» и идёт ли нарезка сейчас
+  bool _splitForStatus = false;
+  bool _isSplitting = false;
 
   bool _isAnalyzing = false;
   bool _isDownloading = false;
@@ -98,8 +112,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _handleSharedContent(String text) {
-    final extractedUrl = YouTubeService.extractYouTubeUrl(text) ??
-        VkService.extractVkUrl(text);
+    final extractedUrl = LinkDetector.extract(text);
     if (extractedUrl != null && extractedUrl.isNotEmpty) {
       _urlController.text = extractedUrl;
       _analyzeUrl(extractedUrl);
@@ -113,7 +126,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _ytService.dispose();
     _downloadService.dispose();
     _vkService.dispose();
-    _vkDownloadService.dispose();
+    _tiktokService.dispose();
+    _instagramService.dispose();
+    _facebookService.dispose();
+    _directDownloadService.dispose();
     super.dispose();
   }
 
@@ -152,7 +168,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final text = clipboardData?.text?.trim() ?? '';
       if (text.isNotEmpty &&
           text != _lastCheckedClipboard &&
-          (YouTubeService.isYouTubeUrl(text) || VkService.isVkUrl(text)) &&
+          LinkDetector.detect(text) != null &&
           _urlController.text.trim().isEmpty) {
         _lastCheckedClipboard = text;
         if (mounted) {
@@ -167,20 +183,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final url = (directUrl ?? _urlController.text).trim();
     if (url.isEmpty) return;
 
-    final isYouTube = YouTubeService.isYouTubeUrl(url);
-    final isVk = !isYouTube && VkService.isVkUrl(url);
+    final source = LinkDetector.detect(url);
 
-    if (!isYouTube && !isVk) {
+    if (source == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Пожалуйста, введите корректную ссылку на видео YouTube или VK.'),
+          content: Text('Пожалуйста, введите ссылку на видео YouTube, VK, '
+              'TikTok, Instagram или Facebook.'),
         ),
       );
       return;
     }
 
-    if (isVk) {
-      await _analyzeVkUrl(url);
+    if (source != VideoSource.youtube) {
+      await _analyzeOtherUrl(url, source);
       return;
     }
 
@@ -227,7 +243,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _analyzeVkUrl(String url) async {
+  /// Анализ ссылок VK, TikTok, Instagram, Facebook.
+  Future<void> _analyzeOtherUrl(String url, VideoSource source) async {
     setState(() {
       _isAnalyzing = true;
       _downloadProgress = null;
@@ -235,7 +252,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     FocusScope.of(context).unfocus();
 
     try {
-      final details = await _vkService.fetchVideoDetails(url);
+      final details = await switch (source) {
+        VideoSource.vk => _vkService.fetchVideoDetails(url),
+        VideoSource.tiktok => _tiktokService.fetchVideoDetails(url),
+        VideoSource.instagram => _instagramService.fetchVideoDetails(url),
+        VideoSource.facebook => _facebookService.fetchVideoDetails(url),
+        VideoSource.youtube => _ytService.fetchVideoDetails(url),
+      };
 
       // По умолчанию: 1080p, затем 720p, затем лучшее из ≤1080p, иначе первое
       final videos =
@@ -261,7 +284,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Ошибка анализа видео VK: ${e.toString()}'),
+            content: Text(
+                'Ошибка анализа видео ${LinkDetector.label(source)}: ${e.toString()}'),
             backgroundColor: const Color(0xFFEF4444),
           ),
         );
@@ -312,27 +336,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
 
+    final video = _videoDetails!;
+    final option = _selectedOption!;
+    final splitRequested = _splitForStatus && !option.isAudioOnly;
+
     try {
-      if (_videoDetails!.source == VideoSource.vk) {
-        await _vkDownloadService.startDownload(
-          video: _videoDetails!,
-          option: _selectedOption!,
+      final String savedPath;
+      if (video.source != VideoSource.youtube) {
+        savedPath = await _directDownloadService.startDownload(
+          video: video,
+          option: option,
           onProgress: onProgress,
         );
       } else {
-        await _downloadService.startDownload(
-          video: _videoDetails!,
-          option: _selectedOption!,
+        savedPath = await _downloadService.startDownload(
+          video: video,
+          option: option,
           onProgress: onProgress,
         );
+      }
+
+      // Нарезка на части по 30 сек (отдельный шаг после скачивания)
+      var message = 'Видео успешно загружено!';
+      if (splitRequested && mounted) {
+        message = await _splitDownloadedVideo(video, savedPath, onProgress);
       }
 
       _refreshHistoryCount();
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Видео успешно загружено!'),
+          SnackBar(
+            content: Text(message),
             backgroundColor: AppColors.accentGreen,
           ),
         );
@@ -348,9 +383,93 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// Режет скачанное видео на части по 30 секунд и добавляет их в историю.
+  /// Возвращает текст итогового уведомления. Исходное видео сохраняется.
+  Future<String> _splitDownloadedVideo(
+    VideoDetailsModel video,
+    String savedPath,
+    void Function(DownloadProgressData) onProgress,
+  ) async {
+    const seconds = 30;
+    _isSplitting = true;
+    onProgress(DownloadProgressData(
+      percent: 0,
+      speedText: '--',
+      etaText: '--:--',
+      statusMessage: 'Нарезка на части по $seconds сек...',
+    ));
+
+    try {
+      final parts = await _splitter.split(
+        savedPath,
+        seconds: seconds,
+        onProgress: (p) => onProgress(DownloadProgressData(
+          percent: p,
+          speedText: '--',
+          etaText: '--:--',
+          statusMessage:
+              'Нарезка на части по $seconds сек: ${p.toStringAsFixed(0)}%',
+        )),
+      );
+
+      if (parts.length <= 1) {
+        onProgress(DownloadProgressData(
+          percent: 100,
+          statusMessage: 'Видео короче $seconds сек — нарезка не нужна',
+          isDone: true,
+          savedFilePath: savedPath,
+        ));
+        return 'Видео загружено (оно короче $seconds сек, нарезка не нужна)';
+      }
+
+      var total = 0;
+      for (var i = 0; i < parts.length; i++) {
+        final size = await File(parts[i]).length();
+        total += size;
+        await HistoryService.addHistory(HistoryItem(
+          id: '${video.id}_part${i + 1}_${DateTime.now().millisecondsSinceEpoch}',
+          title: '${video.title} (часть ${i + 1} из ${parts.length})',
+          author: video.author,
+          filePath: parts[i],
+          fileSize: size,
+          downloadDate: DateTime.now(),
+          thumbnailUrl: video.thumbnailUrl,
+          isAudio: false,
+        ));
+      }
+
+      onProgress(DownloadProgressData(
+        percent: 100,
+        speedText: '--',
+        downloadedText: formatBytes(total),
+        totalText: formatBytes(total),
+        etaText: '00:00',
+        statusMessage: 'Готово: ${parts.length} частей по $seconds сек',
+        isDone: true,
+        savedFilePath: savedPath,
+        partPaths: parts,
+      ));
+      return 'Видео загружено и нарезано на ${parts.length} частей';
+    } catch (e) {
+      onProgress(DownloadProgressData(
+        percent: 0,
+        isError: true,
+        errorMessage: e.toString(),
+        statusMessage: 'Видео скачано, но нарезать не удалось',
+        savedFilePath: savedPath,
+      ));
+      rethrow;
+    } finally {
+      _isSplitting = false;
+    }
+  }
+
   void _cancelDownload() {
-    if (_videoDetails?.source == VideoSource.vk) {
-      _vkDownloadService.cancel();
+    if (_isSplitting) {
+      _splitter.cancel();
+    } else if (_videoDetails != null &&
+        _videoDetails!.source != VideoSource.youtube) {
+      _directDownloadService.cancel();
     } else {
       _downloadService.cancel();
     }
@@ -366,6 +485,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _selectedOption = null;
       _downloadProgress = null;
     });
+  }
+
+  /// Галочка «Разделить на части по 30 сек» (для статуса WhatsApp).
+  Widget _buildSplitOption() {
+    return Card(
+      child: CheckboxListTile(
+        value: _splitForStatus,
+        onChanged: _isDownloading
+            ? null
+            : (v) => setState(() => _splitForStatus = v ?? false),
+        activeColor: AppColors.accentGreen,
+        controlAffinity: ListTileControlAffinity.leading,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: const Text(
+          'Разделить на части по 30 сек',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: AppColors.textPrimary,
+          ),
+        ),
+        subtitle: const Text(
+          'Для статуса WhatsApp. Полное видео тоже сохранится.',
+          style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+        ),
+        secondary: const Icon(Icons.content_cut_rounded,
+            color: AppColors.accentGreen),
+      ),
+    );
   }
 
   void _openHistorySheet() {
@@ -421,6 +570,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       onAudioTrackChanged: _onAudioTrackChanged,
                       isDownloading: _isDownloading,
                     ),
+                    if (_selectedOption != null &&
+                        !_selectedOption!.isAudioOnly) ...[
+                      const SizedBox(height: 14),
+                      _buildSplitOption(),
+                    ],
                     const SizedBox(height: 14),
                     StorageCard(savePath: _savePath),
                     const SizedBox(height: 16),

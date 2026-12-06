@@ -13,10 +13,12 @@ import 'history_service.dart';
 import 'storage_service.dart';
 import 'vk_service.dart';
 
-/// Скачивание видео VK по прямым ссылкам (MP4 или HLS).
+/// Скачивание по прямым ссылкам (VK, TikTok, Instagram, Facebook):
+/// готовый MP4, раздельные видео+звук (DASH) или HLS.
 /// Полностью независим от загрузчика YouTube.
-class VkDownloadService {
+class DirectDownloadService {
   HttpClient _client = _newClient();
+  Map<String, String> _headers = const {};
   bool _isCancelled = false;
   StreamSubscription<List<int>>? _currentSubscription;
   Completer<void>? _currentCompleter;
@@ -57,7 +59,14 @@ class VkDownloadService {
     _client = _newClient();
 
     final url = option.directUrl;
-    if (url == null) throw Exception("Нет ссылки на файл видео VK");
+    if (url == null) throw Exception("Нет ссылки на файл видео");
+
+    // Заголовки, с которыми сайт отдаёт файл (у VK — свои по умолчанию)
+    _headers = option.httpHeaders ??
+        const {
+          'User-Agent': VkService.userAgent,
+          'Referer': 'https://vk.com/',
+        };
 
     try {
       await WakelockPlus.enable();
@@ -87,14 +96,36 @@ class VkDownloadService {
 
       // ---- 1. Скачивание ---------------------------------------------------
       String? videoSource; // локальный файл с видео(+звуком)
-      String? audioSource; // отдельная аудиодорожка (только для некоторых HLS)
+      String? audioSource; // отдельная аудиодорожка (DASH или HLS)
+      final quality = option.height != null ? " (${option.height}p)" : "";
 
-      if (!option.isHls && !isAudio) {
+      if (!option.isHls && !isAudio && option.directAudioUrl != null) {
+        // DASH: видео и звук отдельными файлами → слияние FFmpeg
+        final v = "${tempDir.path}/dl_v_$stamp.mp4";
+        final a = "${tempDir.path}/dl_a_$stamp.m4a";
+        tempFiles..add(File(v))..add(File(a));
+        await _downloadFile(
+          url: url,
+          targetPath: v,
+          statusPrefix: "Загрузка видеопотока$quality",
+          onProgress: (p) => onProgress(p.copyWith(percent: p.percent * 0.8)),
+        );
+        _checkCancelled();
+        await _downloadFile(
+          url: option.directAudioUrl!,
+          targetPath: a,
+          statusPrefix: "Загрузка аудиодорожки",
+          onProgress: (p) =>
+              onProgress(p.copyWith(percent: 80 + p.percent * 0.1)),
+        );
+        videoSource = v;
+        audioSource = a;
+      } else if (!option.isHls && !isAudio) {
         // Готовый MP4 — сразу в итоговый файл
         await _downloadFile(
           url: url,
           targetPath: finalFilePath,
-          statusPrefix: "Загрузка видео (${option.height}p)",
+          statusPrefix: "Загрузка видео$quality",
           onProgress: onProgress,
         );
       } else if (!option.isHls) {
@@ -221,12 +252,15 @@ class VkDownloadService {
 
   Future<HttpClientResponse> _open(String url, {String? range}) async {
     final req = await _client.getUrl(Uri.parse(url));
-    req.headers.set(HttpHeaders.refererHeader, 'https://vk.com/');
+    _headers.forEach(req.headers.set);
     if (range != null) req.headers.set(HttpHeaders.rangeHeader, range);
     final res = await req.close();
     if (res.statusCode != 200 && res.statusCode != 206) {
       await res.drain<void>();
-      throw HttpException("Сервер VK ответил кодом ${res.statusCode}");
+      throw HttpException(res.statusCode == 403
+          ? "Сервер отказал в доступе к файлу (403). Ссылка могла устареть — "
+              "проанализируйте видео заново."
+          : "Сервер ответил кодом ${res.statusCode}");
     }
     return res;
   }

@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../models/video_model.dart';
-import 'vk_browser.dart';
+import 'site_browser.dart';
 
 /// Ссылка на конкретное видео VK: `<ownerId>_<videoId>`.
 class VkVideoRef {
@@ -203,7 +203,7 @@ class VkService {
 
     // 2. VK показал антибот-проверку — проходим её в скрытом браузере
     if (!ok && sawChallenge) {
-      final browser = VkBrowser();
+      final browser = SiteBrowser();
       try {
         final r = await _fetchViaBrowser(ref, browser, errors);
         if (r != null) {
@@ -234,7 +234,7 @@ class VkService {
   /// Проходит антибот-проверку в WebView и получает параметры плеера.
   Future<(Map<String, dynamic>, Map<String, dynamic>)?> _fetchViaBrowser(
     VkVideoRef ref,
-    VkBrowser browser,
+    SiteBrowser browser,
     List<String> errors,
   ) async {
     final embedUrl = Uri.https('vk.com', '/video_ext.php', {
@@ -247,8 +247,11 @@ class VkService {
 
     // а) Параметры плеера прямо со страницы, открытой в браузере
     try {
-      final pp = await browser.playerParams();
-      final list = pp?['params'];
+      final ppJson = await browser.evalString(
+          "return (typeof playerParams !== 'undefined' && playerParams)"
+          " ? JSON.stringify(playerParams) : null;");
+      final pp = ppJson != null ? jsonDecode(ppJson) : null;
+      final list = pp is Map ? pp['params'] : null;
       if (list is List && list.isNotEmpty && list.first is Map) {
         return (Map<String, dynamic>.from(list.first as Map), <String, dynamic>{});
       }
